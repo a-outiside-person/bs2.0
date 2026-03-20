@@ -1,0 +1,23 @@
+# 数据与数据集文件夹
+data/
+datasets/
+
+# 模型检查点与日志
+checkpoints/
+*.log
+err.out
+err.txt
+recover_log.txt
+
+# Python 环境缓存
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+env/
+
+# 其他临时文件
+guba.html
+.DS_Store
+.vscode/
+.idea/

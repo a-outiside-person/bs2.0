@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>本地回测系统</title>
+    <meta name="description" content="A股量化回测系统 - 本地版">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+</head>
+
+<body>
+
+    <!-- ===== 顶栏 ===== -->
+    <header class="header">
+        <div class="header-logo">
+            <div class="logo-icon">BT</div>
+            <h1>本地回测系统</h1>
+        </div>
+        <div class="header-actions">
+            <span id="statusBadge" class="status-badge" style="display:none;">
+                <span class="pulse"></span>
+                <span id="statusText">就绪</span>
+            </span>
+        </div>
+    </header>
+
+    <!-- ===== 配置栏 ===== -->
+    <div class="config-bar">
+        <div class="config-group">
+            <label>策略:</label>
+            <select id="strategySelect"></select>
+        </div>
+        <div class="config-group">
+            <label>起始:</label>
+            <input type="date" id="startDate" value="2025-08-01">
+        </div>
+        <div class="config-group">
+            <label>截止:</label>
+            <input type="date" id="endDate" value="2026-02-01">
+        </div>
+        <div class="config-group">
+            <label>资金:</label>
+            <input type="number" id="initCash" value="100000" step="10000">
+        </div>
+        <div class="config-group">
+            <label>基准:</label>
+            <select id="benchmarkSelect"></select>
+        </div>
+        <div class="config-group">
+            <label>滑点:</label>
+            <input type="number" id="slippage" value="0.002" step="0.001" style="width: 80px;">
+        </div>
+        <div class="config-group">
+            <label>佣金费率:</label>
+            <input type="number" id="commissionRate" value="0.0003" step="0.0001" style="width: 90px;">
+        </div>
+        <div class="config-group">
+            <label>最低佣金:</label>
+            <input type="number" id="minCommission" value="5" step="1" style="width: 70px;">
+        </div>
+        <div class="config-group">
+            <label>印花税:</label>
+            <input type="number" id="stampTaxRate" value="0.0005" step="0.0001" style="width: 80px;">
+        </div>
+        <div class="config-group">
+            <label>过户费:</label>
+            <input type="number" id="transferFeeRate" value="0.00002" step="0.00001" style="width: 90px;">
+        </div>
+        <button class="btn-run" id="btnRun" onclick="runBacktest()">
+            <span class="spinner"></span>
+            <span>▶ 运行回测</span>
+        </button>
+    </div>
+
+    <!-- ===== 主体 ===== -->
+    <div class="main-layout">
+        <!-- 左侧导航 -->
+        <nav class="sidebar">
+            <div class="sidebar-item active" data-page="overview" onclick="switchPage('overview', this)">
+                <span class="dot"></span> 收益概述
+            </div>
+            <div class="sidebar-item" data-page="trades" onclick="switchPage('trades', this)">
+                <span class="dot"></span> 交易详情
+            </div>
+            <div class="sidebar-item" data-page="positions" onclick="switchPage('positions', this)">
+                <span class="dot"></span> 每日持仓
+            </div>
+            <div class="sidebar-item" data-page="risk" onclick="switchPage('risk', this)">
+                <span class="dot"></span> 风险分析
+            </div>
+        </nav>
+
+        <!-- 右侧内容 -->
+        <main class="content" id="mainContent">
+
+            <!-- ====== 收益概述 ====== -->
+            <div class="page-section active" id="page-overview">
+
+                <!-- 占位符 (初始状态) -->
+                <div class="placeholder" id="placeholder">
+                    <div class="icon">📊</div>
+                    <p>请选择策略并点击「运行回测」</p>
+                </div>
+
+                <!-- 指标面板 (隐藏初始) -->
+                <div id="metricsPanel" style="display:none;">
+                    <div class="metrics-grid" id="metricsGrid"></div>
+
+                    <!-- 收益曲线 -->
+                    <div class="chart-section">
+                        <div class="chart-container">
+                            <div class="chart-header">
+                                <h3>收益曲线</h3>
+                                <div class="chart-legend">
+                                    <span class="chart-legend-item">
+                                        <span class="dot" style="background:#58a6ff"></span> 策略收益
+                                    </span>
+                                    <span class="chart-legend-item">
+                                        <span class="dot" style="background:#f85149"></span> 基准收益
+                                    </span>
+                                </div>
+                            </div>
+                            <div id="returnChart" class="chart-box"></div>
+                        </div>
+                    </div>
+
+                    <!-- 仓位 & 交易量 -->
+                    <div class="chart-section" style="display:flex; gap:16px;">
+                        <div class="chart-container" style="flex:1;">
+                            <div class="chart-header">
+                                <h3>仓位变化</h3>
+                            </div>
+                            <div id="positionChart" class="chart-box-sm"></div>
+                        </div>
+                        <div class="chart-container" style="flex:1;">
+                            <div class="chart-header">
+                                <h3>每日净值</h3>
+                            </div>
+                            <div id="valueChart" class="chart-box-sm"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ====== 交易详情 ====== -->
+            <div class="page-section" id="page-trades">
+                <div class="table-section">
+                    <h3>交易记录</h3>
+                    <div class="data-table-wrap">
+                        <table class="data-table" id="tradesTable">
+                            <thead>
+                                <tr>
+                                    <th>日期</th>
+                                    <th>股票代码</th>
+                                    <th>方向</th>
+                                    <th>价格</th>
+                                    <th>数量</th>
+                                    <th>金额</th>
+                                    <th>手续费</th>
+                                    <th>原因</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tradesBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ====== 每日持仓 ====== -->
+            <div class="page-section" id="page-positions">
+                <div class="table-section">
+                    <h3>每日持仓快照</h3>
+                    <div class="data-table-wrap">
+                        <table class="data-table" id="positionsTable">
+                            <thead>
+                                <tr>
+                                    <th>日期</th>
+                                    <th>现金</th>
+                                    <th>持仓市值</th>
+                                    <th>总资产</th>
+                                    <th>仓位比例</th>
+                                    <th>持仓明细</th>
+                                </tr>
+                            </thead>
+                            <tbody id="positionsBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ====== 风险分析 ====== -->
+            <div class="page-section" id="page-risk">
+                <div class="chart-section">
+                    <div class="chart-container">
+                        <div class="chart-header">
+                            <h3>回撤分析</h3>
+                        </div>
+                        <div id="drawdownChart" class="chart-box"></div>
+                    </div>
+                </div>
+                <div id="riskMetrics" class="metrics-grid" style="margin-top:16px;"></div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        /* ===========================
+           回测系统前端逻辑
+           =========================== */
+
+        let chartReturn = null, chartPosition = null, chartValue = null, chartDrawdown = null;
+        let lastResult = null;
+
+        // ---- 初始化 ----
+        window.addEventListener('DOMContentLoaded', () => {
+            loadStrategies();
+            loadBenchmarks();
+            initCharts();
+            window.addEventListener('resize', () => {
+                chartReturn && chartReturn.resize();
+                chartPosition && chartPosition.resize();
+                chartValue && chartValue.resize();
+                chartDrawdown && chartDrawdown.resize();
+            });
+        });
+
+        function initCharts() {
+            chartReturn = echarts.init(document.getElementById('returnChart'));
+            chartPosition = echarts.init(document.getElementById('positionChart'));
+            chartValue = echarts.init(document.getElementById('valueChart'));
+            chartDrawdown = echarts.init(document.getElementById('drawdownChart'));
+        }
+
+        // ---- 加载策略列表 ----
+        async function loadStrategies() {
+            const res = await fetch('/api/strategies');
+            const data = await res.json();
+            const sel = document.getElementById('strategySelect');
+            data.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.key;
+                opt.textContent = s.name;
+                opt.title = s.desc;
+                sel.appendChild(opt);
+            });
+        }
+
+        // ---- 加载基准列表 ----
+        async function loadBenchmarks() {
+            const res = await fetch('/api/benchmarks');
+            const data = await res.json();
+            const sel = document.getElementById('benchmarkSelect');
+            data.forEach(b => {
+                const opt = document.createElement('option');
+                opt.value = b.key;
+                opt.textContent = b.name;
+                sel.appendChild(opt);
+            });
+        }
+
+        // ---- 运行回测 ----
+        async function runBacktest() {
+            const btn = document.getElementById('btnRun');
+            btn.classList.add('loading');
+            btn.disabled = true;
+
+            const badge = document.getElementById('statusBadge');
+            const statusText = document.getElementById('statusText');
+            badge.style.display = 'inline-flex';
+            badge.className = 'status-badge running';
+            statusText.textContent = '运行中...';
+
+            const body = {
+                strategy: document.getElementById('strategySelect').value,
+                start_date: document.getElementById('startDate').value,
+                end_date: document.getElementById('endDate').value,
+                init_cash: parseFloat(document.getElementById('initCash').value),
+                benchmark: document.getElementById('benchmarkSelect').value,
+                slippage: parseFloat(document.getElementById('slippage').value),
+                commission_rate: parseFloat(document.getElementById('commissionRate').value),
+                min_commission: parseFloat(document.getElementById('minCommission').value),
+                stamp_tax_rate: parseFloat(document.getElementById('stampTaxRate').value),
+                transfer_fee_rate: parseFloat(document.getElementById('transferFeeRate').value),
+            };
+
+            try {
+                const res = await fetch('/api/backtest', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                });
+                const result = await res.json();
+
+                if (result.error) {
+                    alert('回测失败: ' + result.error);
+                    badge.className = 'status-badge';
+                    statusText.textContent = '失败';
+                } else {
+                    lastResult = result;
+                    renderResult(result);
+                    badge.className = 'status-badge success';
+                    statusText.textContent = '完成';
+                }
+            } catch (e) {
+                alert('请求失败: ' + e.message);
+                badge.className = 'status-badge';
+                statusText.textContent = '错误';
+            }
+
+            btn.classList.remove('loading');
+            btn.disabled = false;
+        }
+
+        // ---- 渲染结果 ----
+        function renderResult(result) {
+            document.getElementById('placeholder').style.display = 'none';
+            document.getElementById('metricsPanel').style.display = 'block';
+
+            renderMetrics(result.metrics);
+            renderReturnChart(result);
+            renderPositionChart(result);
+            renderValueChart(result);
+            renderDrawdownChart(result);
+            renderTrades(result.trades);
+            renderPositions(result.daily_records);
+            renderRiskMetrics(result.metrics);
+        }
+
+        // ---- 指标面板 ----
+        function renderMetrics(m) {
+            const grid = document.getElementById('metricsGrid');
+            const items = [
+                { label: '策略收益', value: m.total_return + '%', color: m.total_return >= 0 ? 'negative' : 'positive' },
+                { label: '基准收益', value: m.benchmark_total_return + '%', color: m.benchmark_total_return >= 0 ? 'negative' : 'positive' },
+                { label: '策略年化', value: m.annual_return + '%', color: m.annual_return >= 0 ? 'negative' : 'positive' },
+                { label: '基准年化', value: m.benchmark_annual_return + '%', color: m.benchmark_annual_return >= 0 ? 'negative' : 'positive' },
+                { label: 'Alpha', value: m.alpha, color: m.alpha >= 0 ? 'negative' : 'positive' },
+                { label: 'Beta', value: m.beta, color: 'neutral' },
+                { label: 'Sharpe', value: m.sharpe, color: 'neutral' },
+                { label: 'Sortino', value: m.sortino, color: 'neutral' },
+                { label: '信息比率', value: m.information_ratio, color: 'neutral' },
+                { label: '最大回撤', value: m.max_drawdown + '%', color: 'positive' },
+                { label: '胜率', value: m.win_rate + '%', color: 'neutral' },
+                { label: '盈亏比', value: m.profit_loss_ratio, color: 'neutral' },
+                { label: '日均仓位', value: m.avg_position + '%', color: 'neutral' },
+                { label: '交易次数', value: m.total_trades, color: 'neutral' },
+            ];
+            // 注意：中国股市行情 红色表示上涨(positive)，绿色表示下跌(negative)
+            // CSS中 .positive = red, .negative = green
+            grid.innerHTML = items.map(i => `
+        <div class="metric-card">
+            <div class="label">${i.label}</div>
+            <div class="value ${i.color}">${i.value}</div>
+        </div>
+    `).join('');
+        }
+
+        // ---- 收益曲线图 ----
+        function renderReturnChart(r) {
+            // 转换为百分比收益
+            const stratPct = r.strategy_curve.map(v => ((v - 1) * 100).toFixed(2));
+            const benchPct = r.benchmark_curve.map(v => ((v - 1) * 100).toFixed(2));
+
+            chartReturn.setOption({
+                tooltip: {
+                    trigger: 'axis',
+                    backgroundColor: 'rgba(22,27,34,0.95)',
+                    borderColor: '#30363d',
+                    textStyle: { color: '#e6edf3', fontSize: 12 },
+                    formatter: params => {
+                        let s = `<b>${params[0].axisValue}</b><br/>`;
+                        params.forEach(p => {
+                            s += `${p.marker} ${p.seriesName}: ${p.value}%<br/>`;
+                        });
+                        return s;
+                    }
+                },
+                grid: { left: 60, right: 20, top: 20, bottom: 40 },
+                xAxis: {
+                    type: 'category',
+                    data: r.dates,
+                    axisLine: { lineStyle: { color: '#30363d' } },
+                    axisLabel: { color: '#8b949e', fontSize: 11 },
+                    axisTick: { show: false },
+                },
+                yAxis: {
+                    type: 'value',
+                    axisLabel: { color: '#8b949e', formatter: '{value}%' },
+                    splitLine: { lineStyle: { color: '#21283b' } },
+                    axisLine: { show: false },
+                },
+                series: [
+                    {
+                        name: '策略收益',
+                        type: 'line',
+                        data: stratPct,
+                        lineStyle: { width: 2 },
+                        itemStyle: { color: '#58a6ff' },
+                        symbol: 'none',
+                        areaStyle: {
+                            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                                { offset: 0, color: 'rgba(88,166,255,0.2)' },
+                                { offset: 1, color: 'rgba(88,166,255,0)' },
+                            ]),
+                        },
+                    },
+                    {
+                        name: '基准收益',
+                        type: 'line',
+                        data: benchPct,
+                        lineStyle: { width: 2 },
+                        itemStyle: { color: '#f85149' },
+                        symbol: 'none',
+                    },
+                ],
+            });
+        }
+
+        // ---- 仓位图 ----
+        function renderPositionChart(r) {
+            const posPct = r.daily_position_ratio.map(v => (v * 100).toFixed(1));
+            chartPosition.setOption({
+                tooltip: {
+                    trigger: 'axis',
+                    backgroundColor: 'rgba(22,27,34,0.95)',
+                    borderColor: '#30363d',
+                    textStyle: { color: '#e6edf3', fontSize: 12 },
+                },
+                grid: { left: 50, right: 10, top: 10, bottom: 30 },
+                xAxis: {
+                    type: 'category', data: r.dates,
+                    axisLine: { lineStyle: { color: '#30363d' } },
+                    axisLabel: { show: false }, axisTick: { show: false },
+                },
+                yAxis: {
+                    type: 'value', max: 100,
+                    axisLabel: { color: '#8b949e', formatter: '{value}%', fontSize: 10 },
+                    splitLine: { lineStyle: { color: '#21283b' } },
+                    axisLine: { show: false },
+                },
+                series: [{
+                    type: 'bar', data: posPct,
+                    itemStyle: { color: 'rgba(88,166,255,0.5)' },
+                    barMaxWidth: 6,
+                }],
+            });
+        }
+
+        // ---- 净值图 ----
+        function renderValueChart(r) {
+            chartValue.setOption({
+                tooltip: {
+                    trigger: 'axis',
+                    backgroundColor: 'rgba(22,27,34,0.95)',
+                    borderColor: '#30363d',
+                    textStyle: { color: '#e6edf3', fontSize: 12 },
+                    formatter: p => `<b>${p[0].axisValue}</b><br/>净值: ¥${parseFloat(p[0].value).toLocaleString()}`,
+                },
+                grid: { left: 70, right: 10, top: 10, bottom: 30 },
+                xAxis: {
+                    type: 'category', data: r.dates,
+                    axisLine: { lineStyle: { color: '#30363d' } },
+                    axisLabel: { show: false }, axisTick: { show: false },
+                },
+                yAxis: {
+                    type: 'value',
+                    axisLabel: { color: '#8b949e', fontSize: 10 },
+                    splitLine: { lineStyle: { color: '#21283b' } },
+                    axisLine: { show: false },
+                },
+                series: [{
+                    type: 'line', data: r.daily_values,
+                    lineStyle: { width: 1.5, color: '#bc8cff' },
+                    itemStyle: { color: '#bc8cff' },
+                    symbol: 'none',
+                    areaStyle: {
+                        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                            { offset: 0, color: 'rgba(188,140,255,0.15)' },
+                            { offset: 1, color: 'rgba(188,140,255,0)' },
+                        ]),
+                    },
+                }],
+            });
+        }
+
+        // ---- 回撤图 ----
+        function renderDrawdownChart(r) {
+            // 计算回撤序列
+            const values = r.daily_values;
+            let drawdowns = [];
+            let peak = values[0];
+            for (let i = 0; i < values.length; i++) {
+                if (values[i] > peak) peak = values[i];
+                drawdowns.push((-(peak - values[i]) / peak * 100).toFixed(2));
+            }
+
+            chartDrawdown.setOption({
+                tooltip: {
+                    trigger: 'axis',
+                    backgroundColor: 'rgba(22,27,34,0.95)',
+                    borderColor: '#30363d',
+                    textStyle: { color: '#e6edf3', fontSize: 12 },
+                    formatter: p => `<b>${p[0].axisValue}</b><br/>回撤: ${p[0].value}%`,
+                },
+                grid: { left: 60, right: 20, top: 20, bottom: 40 },
+                xAxis: {
+                    type: 'category', data: r.dates,
+                    axisLine: { lineStyle: { color: '#30363d' } },
+                    axisLabel: { color: '#8b949e', fontSize: 11 },
+                    axisTick: { show: false },
+                },
+                yAxis: {
+                    type: 'value',
+                    axisLabel: { color: '#8b949e', formatter: '{value}%' },
+                    splitLine: { lineStyle: { color: '#21283b' } },
+                    axisLine: { show: false },
+                },
+                series: [{
+                    type: 'line', data: drawdowns,
+                    lineStyle: { width: 1.5, color: '#f85149' },
+                    itemStyle: { color: '#f85149' },
+                    symbol: 'none',
+                    areaStyle: {
+                        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                            { offset: 0, color: 'rgba(248,81,73,0)' },
+                            { offset: 1, color: 'rgba(248,81,73,0.3)' },
+                        ]),
+                    },
+                }],
+            });
+        }
+
+        // ---- 交易记录表 ----
+        function renderTrades(trades) {
+            const body = document.getElementById('tradesBody');
+            body.innerHTML = trades.map(t => `
+        <tr>
+            <td>${t.date}</td>
+            <td>${t.code}</td>
+            <td><span class="tag-${t.action.toLowerCase()}">${t.action === 'BUY' ? '买入' : '卖出'}</span></td>
+            <td>${t.price.toFixed(2)}</td>
+            <td>${t.amount.toLocaleString()}</td>
+            <td>¥${t.value.toLocaleString()}</td>
+            <td>¥${t.commission.toFixed(2)}</td>
+            <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;" title="${t.reason}">${t.reason}</td>
+        </tr>
+    `).join('');
+        }
+
+        // ---- 每日持仓表 ----
+        function renderPositions(records) {
+            const body = document.getElementById('positionsBody');
+            // 显示全部记录，按日期倒序排列（最新在前）
+            const sortedRecords = [...records].reverse();
+
+            body.innerHTML = sortedRecords.map(r => {
+                const posDetail = Object.entries(r.positions).map(([code, p]) =>
+                    `${code}: ${p.amount}股 @${p.current_price}`
+                ).join(', ') || '-';
+                return `
+            <tr>
+                <td>${r.date}</td>
+                <td>¥${r.cash.toLocaleString()}</td>
+                <td>¥${r.position_value.toLocaleString()}</td>
+                <td>¥${r.total_value.toLocaleString()}</td>
+                <td>${(r.position_ratio * 100).toFixed(1)}%</td>
+                <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;" title="${posDetail}">${posDetail}</td>
+            </tr>
+        `;
+            }).join('');
+        }
+
+        // ---- 风险指标 ----
+        function renderRiskMetrics(m) {
+            const grid = document.getElementById('riskMetrics');
+            const items = [
+                { label: '最大回撤', value: m.max_drawdown + '%' },
+                { label: '策略波动率', value: m.volatility + '%' },
+                { label: '基准波动率', value: m.benchmark_volatility + '%' },
+                { label: 'Sharpe', value: m.sharpe },
+                { label: 'Sortino', value: m.sortino },
+                { label: '信息比率', value: m.information_ratio },
+                { label: 'Beta', value: m.beta },
+                { label: 'Alpha', value: m.alpha },
+            ];
+            grid.innerHTML = items.map(i => `
+        <div class="metric-card">
+            <div class="label">${i.label}</div>
+            <div class="value neutral">${i.value}</div>
+        </div>
+    `).join('');
+        }
+
+        // ---- 页面切换 ----
+        function switchPage(page, el) {
+            document.querySelectorAll('.page-section').forEach(s => s.classList.remove('active'));
+            document.querySelectorAll('.sidebar-item').forEach(s => s.classList.remove('active'));
+            document.getElementById('page-' + page).classList.add('active');
+            el.classList.add('active');
+
+            // 切换时刷新图表尺寸
+            setTimeout(() => {
+                chartReturn && chartReturn.resize();
+                chartPosition && chartPosition.resize();
+                chartValue && chartValue.resize();
+                chartDrawdown && chartDrawdown.resize();
+            }, 50);
+        }
+    </script>
+
+</body>
+
+</html>
