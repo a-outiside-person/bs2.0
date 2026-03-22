@@ -33,23 +33,32 @@ DATA_ROOT   = r'c:\Users\21444\Desktop\code\bs2.0\data'
 CKPT_DIR    = os.path.join(os.path.dirname(__file__), 'checkpoints')
 os.makedirs(CKPT_DIR, exist_ok=True)
 
-LOOKBACK    = 60
-HORIZON     = 15
+LOOKBACK    = 30
+HORIZON     = 4     # 预测输出维度 [3, 5, 10, 15] 变成 4 维！
 BATCH_SIZE  = 128
 EPOCHS      = 50
 LR          = 1e-4
-WEIGHT_DECAY = 1e-5
+WEIGHT_DECAY = 1e-3  # 加大正则化
 
-# Transformer 超参数
-D_MODEL     = 128
-NUM_HEADS   = 8
-NUM_LAYERS  = 4
-D_FF        = 256
-DROPOUT     = 0.1
+# Transformer 超参数 (大幅削减防止死记硬背)
+D_MODEL     = 32
+NUM_HEADS   = 4
+NUM_LAYERS  = 2
+D_FF        = 64
+DROPOUT     = 0.4
 
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 print(f"[Train] 使用设备: {DEVICE}")
 
+
+def weighted_mse_loss(pred, target):
+    # weights: 3d(0.5), 5d(0.3), 10d(0.15), 15d(0.05)
+    weights = torch.tensor([0.5, 0.3, 0.15, 0.05], dtype=pred.dtype, device=pred.device)
+    # 计算按维度加权的 MSE
+    squared_error = (pred - target) ** 2
+    weighted_se = squared_error * weights
+    # return average over batch and sum over features
+    return weighted_se.sum(dim=1).mean()
 
 def train_epoch(model, loader, optimizer, criterion, device):
     model.train()
@@ -59,7 +68,7 @@ def train_epoch(model, loader, optimizer, criterion, device):
         X, y = X.to(device), y.to(device)
         optimizer.zero_grad()
         pred = model(X)
-        loss = criterion(pred, y)
+        loss = weighted_mse_loss(pred, y)
         loss.backward()
         # 梯度裁剪, 防止梯度爆炸
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -77,7 +86,7 @@ def eval_epoch(model, loader, criterion, device):
         for X, y in loader:
             X, y = X.to(device), y.to(device)
             pred = model(X)
-            loss = criterion(pred, y)
+            loss = weighted_mse_loss(pred, y)
             total_loss += loss.item()
             n_batches += 1
     return total_loss / max(n_batches, 1)
@@ -166,6 +175,10 @@ def main():
     print(f"\n[Train] 开始训练 (从 Epoch {start_epoch} 到 {EPOCHS})...")
     print("-" * 55)
 
+    # Early stopping 设置
+    patience = 5
+    no_improve_epochs = 0
+
     for epoch in range(start_epoch, EPOCHS + 1):
         t_start = time.time()
         train_loss = train_epoch(model, train_loader, optimizer, criterion, DEVICE)
@@ -183,6 +196,7 @@ def main():
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             best_epoch = epoch
+            no_improve_epochs = 0
             torch.save({
                 'epoch': epoch,
                 'model_state_dict': model.state_dict(),
@@ -198,6 +212,11 @@ def main():
                 }
             }, CKPT_PATH)
             print(f"  ✅ 模型已保存 (best_val_loss={best_val_loss:.6f})")
+        else:
+            no_improve_epochs += 1
+            if no_improve_epochs >= patience:
+                print(f"  ⚠️ 连续 {patience} 个 Epoch 验证集没有任何改善，触发 Early Stopping 提前结束训练！")
+                break
 
     print("-" * 55)
     print(f"[Train] 训练完成! 最佳 val_loss={best_val_loss:.6f} @ Epoch {best_epoch}")

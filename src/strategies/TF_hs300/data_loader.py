@@ -57,11 +57,17 @@ HORIZON = 15    # 预测步长: 15个交易日
 # 辅助函数
 # ─────────────────────────────────────────────
 
-def _load_hs300_codes() -> list:
-    """从 all_stocks.csv 中读取沪深300成分股代码列表."""
+def _load_hs300_info():
+    """从 all_stocks.csv 中读取代码及行业 One-Hot DataFrame."""
     info = pd.read_csv(STOCK_INFO_PATH, dtype={'股票代码': str})
-    hs300 = info[info['is_hs300'] == 1]['股票代码'].tolist()
-    return hs300
+    hs300_df = info[info['is_hs300'] == 1].copy()
+    codes = hs300_df['股票代码'].tolist()
+    
+    # 行业 One-Hot 编码
+    industry_dummies = pd.get_dummies(hs300_df['行业'], prefix='ind', dtype=float)
+    industry_df = pd.concat([hs300_df[['股票代码']], industry_dummies], axis=1).set_index('股票代码')
+    
+    return codes, industry_df
 
 
 def _load_index_features() -> pd.DataFrame:
@@ -76,6 +82,8 @@ def _load_index_features() -> pd.DataFrame:
     df = df[['日期', 'idx_open', 'idx_high', 'idx_low', 'idx_close', 'idx_volume']]
     df = df.sort_values('日期').set_index('日期')
     df = df[~df.index.duplicated(keep='last')]
+    # 转换为按日收益率/变化率
+    df = df.pct_change()
     return df
 
 
@@ -132,17 +140,14 @@ def _load_macro_features() -> pd.DataFrame:
     if os.path.exists(gdp_path):
         df = pd.read_csv(gdp_path)
         date_col = df.columns[0]          # '季度'
-        val_col  = df.columns[1]          # '国内生产总值-绝对值'
         yoy_col  = df.columns[2]          # '国内生产总值-同比增长'
         df['日期'] = df[date_col].apply(_parse_chinese_date)
         # 仅取 '第X季度' (单季) 行
         mask = df[date_col].str.contains(r'第\d季度$', na=False, regex=True)
         df = df[mask].copy()
-        df = df[['日期', val_col, yoy_col]].rename(columns={
-            val_col: 'macro_gdp_abs', yoy_col: 'macro_gdp_yoy'})
+        df = df[['日期', yoy_col]].rename(columns={yoy_col: 'macro_gdp_yoy'})
         df = df.dropna(subset=['日期']).sort_values('日期')
-        for c in ['macro_gdp_abs', 'macro_gdp_yoy']:
-            df[c] = pd.to_numeric(df[c], errors='coerce')
+        df['macro_gdp_yoy'] = pd.to_numeric(df['macro_gdp_yoy'], errors='coerce')
         df = df.set_index('日期')
         df = df[~df.index.duplicated(keep='last')]
         dfs.append(df)
@@ -152,14 +157,11 @@ def _load_macro_features() -> pd.DataFrame:
     if os.path.exists(m2_path):
         df = pd.read_csv(m2_path)
         date_col = df.columns[0]   # '月份'
-        m2_qty   = df.columns[1]   # '货币和准货币(M2)-数量(亿元)'
         m2_yoy   = df.columns[2]   # '货币和准货币(M2)-同比增长'
         df['日期'] = df[date_col].apply(_parse_chinese_date)
-        df = df[['日期', m2_qty, m2_yoy]].rename(columns={
-            m2_qty: 'macro_m2', m2_yoy: 'macro_m2_yoy'})
+        df = df[['日期', m2_yoy]].rename(columns={m2_yoy: 'macro_m2_yoy'})
         df = df.dropna(subset=['日期']).sort_values('日期')
-        for c in ['macro_m2', 'macro_m2_yoy']:
-            df[c] = pd.to_numeric(df[c], errors='coerce')
+        df['macro_m2_yoy'] = pd.to_numeric(df['macro_m2_yoy'], errors='coerce')
         df = df.set_index('日期')
         df = df[~df.index.duplicated(keep='last')]
         dfs.append(df)
@@ -223,6 +225,8 @@ def _load_fundamentals(stock_code: str) -> pd.DataFrame:
     df = df[available].copy()
     df['REPORT_DATE'] = pd.to_datetime(df['REPORT_DATE'], errors='coerce')
     df = df.dropna(subset=['REPORT_DATE']).sort_values('REPORT_DATE')
+    # 修复未来函数：假设季报在期末后45天发布
+    df['REPORT_DATE'] = df['REPORT_DATE'] + pd.Timedelta(days=45)
     rename_map = {c: f'fin_{c.lower()}' for c in available if c != 'REPORT_DATE'}
     df = df.rename(columns={**rename_map, 'REPORT_DATE': '日期'})
     for c in df.columns:
@@ -234,10 +238,10 @@ def _load_fundamentals(stock_code: str) -> pd.DataFrame:
 
 
 def _build_stock_df(stock_code: str, index_df: pd.DataFrame,
-                    macro_df: pd.DataFrame) -> pd.DataFrame:
+                    macro_df: pd.DataFrame, industry_row: pd.Series = None) -> pd.DataFrame:
     """
     为单只股票构建完整特征 DataFrame.
-    返回 DatetimeIndex, 列为所有特征 + label_close_*
+    返回 DatetimeIndex, 列为所有特征
     """
     qfq_path = os.path.join(QFQ_DIR, f'{stock_code}.csv')
     if not os.path.exists(qfq_path):
@@ -263,6 +267,15 @@ def _build_stock_df(stock_code: str, index_df: pd.DataFrame,
     for c in stock.columns:
         stock[c] = pd.to_numeric(stock[c], errors='coerce')
 
+    # 将绝大部分绝对数值转化为收益率或变化率（平稳化）
+    cols_to_pct = ['stk_open', 'stk_close', 'stk_high', 'stk_low', 'stk_volume', 'stk_amount']
+    for c in cols_to_pct:
+        if c in stock.columns:
+            stock[c] = stock[c].pct_change()
+            
+    # 修复因上一日为 0 导致 pct_change 出现 inf 的情况
+    stock = stock.replace([np.inf, -np.inf], 0.0)
+
     # ── 2. 合并指数特征 ──
     df = stock.join(index_df, how='left')
 
@@ -282,7 +295,12 @@ def _build_stock_df(stock_code: str, index_df: pd.DataFrame,
         macro_reindexed = macro_reindexed.reindex(df.index)
         df = df.join(macro_reindexed, how='left')
 
-    # ── 5. 丢弃任何全为 NaN 的行 ──
+    # ── 5. 拼接静态行业 One-Hot ──
+    if industry_row is not None:
+        for col_name, val in industry_row.items():
+            df[col_name] = val
+
+    # ── 6. 丢弃任何全为 NaN 的行 ──
     df = df.dropna(how='all')
 
     return df
@@ -319,8 +337,8 @@ class HS300Dataset(Dataset):
 
 def build_dataloaders(
     data_root: str = DATA_ROOT,
-    lookback: int = LOOKBACK,
-    horizon: int = HORIZON,
+    lookback: int = 30,     # 改为短窗口 30
+    horizon: int = 15,      # 预测范围必须看远至 15 天以支撑区间累计目标
     batch_size: int = 64,
     num_workers: int = 0,
     verbose: bool = True
@@ -339,14 +357,19 @@ def build_dataloaders(
     FUND_DIR = os.path.join(data_root, 'stock_fundamentals')
     MACRO_DIR = os.path.join(data_root, 'macro_economy', 'china')
 
-    # 1. 加载 HS300 股票代码
-    hs300_codes = _load_hs300_codes()
+    # 1. 加载 HS300 股票代码及行业特征
+    hs300_codes, industry_df = _load_hs300_info()
     if verbose:
         print(f"[DataLoader] HS300 成分股数量: {len(hs300_codes)}")
 
     # 2. 加载公共特征
     index_df = _load_index_features()
     macro_df = _load_macro_features()
+
+    # 将包含在 macro/index 里的 inf 替换为 0.0
+    index_df = index_df.replace([np.inf, -np.inf], 0.0)
+    macro_df = macro_df.replace([np.inf, -np.inf], 0.0)
+
     if verbose:
         print(f"[DataLoader] 宏观特征列: {macro_df.columns.tolist()}")
 
@@ -355,12 +378,13 @@ def build_dataloaders(
     feature_cols = None
     scaler = StandardScaler()
 
-    all_train_data = []  # 用于 fit scaler
+    all_train_data = []  # 用于 fit dummy scaler
 
     stock_dfs = {}
     for code in hs300_codes:
-        df = _build_stock_df(code, index_df, macro_df)
-        if df.empty or len(df) < lookback + horizon + 10:
+        ind_row = industry_df.loc[code] if code in industry_df.index else None
+        df = _build_stock_df(code, index_df, macro_df, industry_row=ind_row)
+        if df.empty or len(df) < lookback + 15 + 10:
             continue
 
         # 确定特征列 (排除非数字列)
@@ -381,25 +405,48 @@ def build_dataloaders(
     if not all_train_data:
         raise RuntimeError("未找到任何符合条件的训练数据!")
 
-    # 4. 在训练集上 fit scaler
-    all_train_arr = np.vstack(all_train_data)
-    scaler.fit(all_train_arr)
+    # 4. 废弃全局 Scaler，改用局部 Instance Normalization
+    # 依然返回一个 dummy scaler 保持接口兼容
+    scaler = StandardScaler()
+    if all_train_data:
+        scaler.fit(np.vstack(all_train_data))
     if verbose:
-        print(f"[DataLoader] 特征维度: {len(feature_cols)}, Scaler 已在训练集 fit.")
+        print(f"[DataLoader] 特征维度: {len(feature_cols)}, 使用局部 Instance Normalization.")
 
     # 5. 为每只股票生成滑窗样本
     close_idx = feature_cols.index('stk_close')
 
     for code, df_num in stock_dfs.items():
-        scaled = scaler.transform(df_num.values)
-        scaled_df = pd.DataFrame(scaled, index=df_num.index, columns=feature_cols)
+        # 不使用全局 normalize，而是直接使用原始的 pct_change 数据
+        raw_vals = df_num.values
+        idx_vals = df_num.index
 
-        for i in range(lookback, len(scaled_df) - horizon):
-            window_end_date = scaled_df.index[i - 1]
-            label_start_date = scaled_df.index[i]
+        for i in range(lookback, len(raw_vals) - 15):
+            window_end_date = idx_vals[i - 1]
+            label_start_date = idx_vals[i]
 
-            X = scaled_df.values[i - lookback: i]    # (lookback, n_features)
-            y = scaled_df.values[i: i + horizon, close_idx]  # (horizon,)
+            X_raw = raw_vals[i - lookback: i]    # (lookback, n_features)
+            
+            # 计算未来 3, 5, 10, 15 天的累计收益率
+            future_daily_rets = raw_vals[i: i + 15, close_idx]
+            if len(future_daily_rets) < 15:
+                continue
+            
+            y_3 = np.prod(1.0 + future_daily_rets[:3]) - 1.0
+            y_5 = np.prod(1.0 + future_daily_rets[:5]) - 1.0
+            y_10 = np.prod(1.0 + future_daily_rets[:10]) - 1.0
+            y_15 = np.prod(1.0 + future_daily_rets[:15]) - 1.0
+            y = np.array([y_3, y_5, y_10, y_15], dtype=np.float32)
+
+            # Instance Normalization (X)
+            eps = 1e-8
+            X_mean = np.mean(X_raw, axis=0, keepdims=True)
+            X_std = np.std(X_raw, axis=0, keepdims=True)
+            X = (X_raw - X_mean) / (X_std + eps)
+
+            # 剔除存在 inf 或 nan 的异常窗口
+            if np.isnan(X).any() or np.isnan(y).any() or np.isinf(X).any() or np.isinf(y).any():
+                continue
 
             sample = (X, y)
 

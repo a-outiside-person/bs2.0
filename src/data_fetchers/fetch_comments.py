@@ -87,8 +87,8 @@ def fetch_guba_comments(stock_code, start_page, end_page, output_dir):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="抓取股吧评论")
     parser.add_argument('--stock_code', type=str, default='000001', help='股票代码，例如: 000001')
-    parser.add_argument('--start_page', type=int, default=100, help='从第几页开始抓取，例如: 1')
-    parser.add_argument('--end_page', type=int, default=500, help='到第几页结束，例如: 10')
+    parser.add_argument('--start_page', type=int, default=800, help='从第几页开始抓取，例如: 1')
+    parser.add_argument('--end_page', type=int, default=1000, help='到第几页结束，例如: 10')
     parser.add_argument('--output_dir', type=str, default=r'c:\Users\21444\Desktop\code\bs2.0\data\guba_comments', help='保存的目录路径')
     
     args = parser.parse_args()
